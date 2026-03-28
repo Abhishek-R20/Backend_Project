@@ -1,14 +1,15 @@
 from asyncio import gather
 from contextlib import asynccontextmanager
+from typing import Annotated
 
 from fastapi import FastAPI, Depends, HTTPException
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 import database
-from auth import CurrentUser                # ← your exact pattern
+from auth import CurrentUser
 from models.customer import Customer
-from models.user import User                # needed so Base knows about users table
+from models.user import User                # ensures users table is created
 from routers import auth as auth_router
 from schemas import (
     CustomerSchema,
@@ -37,7 +38,6 @@ app = FastAPI(
 )
 
 # ── Routers ───────────────────────────────────────────────────────────────────
-# Matches your: app.include_router(users.router)
 app.include_router(auth_router.router)
 
 
@@ -58,8 +58,8 @@ async def health() -> HealthResponse:
     },
 )
 async def ingest(
-    current_user: CurrentUser,             # ← JWT required — matches your pattern
-    db: AsyncSession = Depends(database.get_db),
+    current_user: CurrentUser,
+    db: Annotated[AsyncSession, Depends(database.get_db)],
 ) -> IngestResponse:
     """
     🔒 Protected: requires Bearer token.
@@ -88,25 +88,30 @@ async def ingest(
     },
 )
 async def get_customers(
-    current_user: CurrentUser,             # ← JWT required
+    current_user: CurrentUser,
+    db: Annotated[AsyncSession, Depends(database.get_db)],
     page: int = 1,
     limit: int = 10,
-    db: AsyncSession = Depends(database.get_db),
 ) -> PaginatedCustomersResponse:
     """🔒 Protected: requires Bearer token."""
     if page < 1 or limit < 1:
-        raise HTTPException(status_code=400, detail="page and limit must be positive integers")
+        raise HTTPException(
+            status_code=400,
+            detail="page and limit must be positive integers"
+        )
 
+    # Both DB queries fire concurrently
     total_result, rows_result = await gather(
         db.execute(select(func.count(Customer.customer_id))),
         db.execute(
             select(Customer)
+            .order_by(Customer.created_at.desc())   # stable pagination order
             .offset((page - 1) * limit)
             .limit(limit)
         ),
     )
 
-    total = total_result.scalar()
+    total = total_result.scalar() or 0
     rows  = rows_result.scalars().all()
 
     return PaginatedCustomersResponse(
@@ -128,8 +133,8 @@ async def get_customers(
 )
 async def get_customer(
     customer_id: str,
-    current_user: CurrentUser,             # ← JWT required
-    db: AsyncSession = Depends(database.get_db),
+    current_user: CurrentUser,
+    db: Annotated[AsyncSession, Depends(database.get_db)],
 ) -> SingleCustomerResponse:
     """🔒 Protected: requires Bearer token."""
     result = await db.execute(
@@ -141,4 +146,3 @@ async def get_customer(
         raise HTTPException(status_code=404, detail=f"Customer '{customer_id}' not found")
 
     return SingleCustomerResponse(data=CustomerSchema.model_validate(c))
-

@@ -1,9 +1,10 @@
 import asyncio
-from datetime import datetime, date
+import math
+from datetime import datetime, date, UTC
 from decimal import Decimal
 
 import aiohttp
-from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from models.customer import Customer
@@ -26,7 +27,6 @@ async def fetch_all_customers() -> list[dict]:
     Fetch ALL customers from Flask by:
     1. Getting page 1 to find the total count
     2. Firing ALL remaining page requests concurrently with asyncio.gather()
-    This is much faster than fetching pages one-by-one.
     """
     limit = 10
 
@@ -36,16 +36,10 @@ async def fetch_all_customers() -> list[dict]:
         total = first.get("total", 0)
         all_customers = list(first.get("data", []))
 
-        # Step 2: calculate how many more pages we need
-        import math
+        # Step 2: fire all remaining pages concurrently
         total_pages = math.ceil(total / limit)
-
         if total_pages > 1:
-            # Fire all remaining pages at the same time (concurrent!)
-            tasks = [
-                fetch_page(session, p, limit)
-                for p in range(2, total_pages + 1)
-            ]
+            tasks = [fetch_page(session, p, limit) for p in range(2, total_pages + 1)]
             results = await asyncio.gather(*tasks)
             for result in results:
                 all_customers.extend(result.get("data", []))
@@ -82,15 +76,33 @@ def _parse_customer(raw: dict) -> Customer:
 
 async def upsert_customers(db: AsyncSession, customers: list[dict]) -> int:
     """
-    Async upsert — check each customer_id, update if exists, insert if not.
-    Uses async db.merge() which handles both cases in one call.
+    True bulk upsert using PostgreSQL INSERT ... ON CONFLICT DO UPDATE.
+    Much faster than row-by-row merge() — sends ONE statement to the DB.
     """
-    count = 0
-    for raw in customers:
-        obj = _parse_customer(raw)
-        await db.merge(obj)   # async merge = INSERT or UPDATE
-        count += 1
+    if not customers:
+        return 0
 
+    # Parse all rows and strip SQLAlchemy internal state
+    parsed_data = [_parse_customer(raw).__dict__ for raw in customers]
+    for d in parsed_data:
+        d.pop("_sa_instance_state", None)
+
+    stmt = insert(Customer).values(parsed_data)
+
+    # If customer_id already exists → update all other fields
+    update_stmt = stmt.on_conflict_do_update(
+        index_elements=["customer_id"],
+        set_={
+            "first_name":      stmt.excluded.first_name,
+            "last_name":       stmt.excluded.last_name,
+            "email":           stmt.excluded.email,
+            "account_balance": stmt.excluded.account_balance,
+            "date_of_birth":   stmt.excluded.date_of_birth,
+            "phone":           stmt.excluded.phone,
+            "address":         stmt.excluded.address,
+        }
+    )
+
+    await db.execute(update_stmt)
     await db.commit()
-    return count
-
+    return len(customers)

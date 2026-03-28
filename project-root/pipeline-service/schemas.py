@@ -1,125 +1,76 @@
 from datetime import date, datetime
 from decimal import Decimal
-from typing import Optional, List
+from typing import List, Optional
 
-from pydantic import BaseModel, EmailStr, field_validator, ConfigDict
+from pydantic import BaseModel, ConfigDict, EmailStr, Field
 
 
-# ── Customer Schema ────────────────────────────────────────────────────────────
+# ── Customer Schemas ──────────────────────────────────────────────────────────
 
-class CustomerSchema(BaseModel):
-    """
-    Pydantic model for a single customer record.
-    Used for both response serialization and data validation.
+class CustomerBase(BaseModel):
+    """Core data and validation using Field() instead of validators."""
+    customer_id: str = Field(min_length=1, description="Unique ID cannot be blank")
+    first_name: str = Field(min_length=1, max_length=50)
+    last_name: str = Field(min_length=1, max_length=50)
+    email: EmailStr
+    phone: Optional[str] = Field(default=None)
+    address: Optional[str] = Field(default=None)
+    date_of_birth: Optional[date] = None
+    account_balance: Optional[Decimal] = Field(default=None, ge=0)
 
-    ConfigDict(from_attributes=True) tells Pydantic to read values
-    from SQLAlchemy ORM object attributes (not just plain dicts).
-    """
+
+class CustomerSchema(CustomerBase):
+    """Used for reading data from the DB."""
     model_config = ConfigDict(from_attributes=True)
-
-    customer_id:     str
-    first_name:      str
-    last_name:       str
-    email:           EmailStr          # validates email format automatically
-    phone:           Optional[str]  = None
-    address:         Optional[str]  = None
-    date_of_birth:   Optional[date] = None
-    account_balance: Optional[Decimal] = None
-    created_at:      Optional[datetime] = None
-
-    @field_validator("customer_id")
-    @classmethod
-    def customer_id_must_not_be_empty(cls, v: str) -> str:
-        if not v.strip():
-            raise ValueError("customer_id cannot be blank")
-        return v
-
-    @field_validator("first_name", "last_name")
-    @classmethod
-    def names_must_not_be_empty(cls, v: str) -> str:
-        if not v.strip():
-            raise ValueError("Name fields cannot be blank")
-        return v.strip()
-
-    @field_validator("account_balance")
-    @classmethod
-    def balance_must_not_be_negative(cls, v: Optional[Decimal]) -> Optional[Decimal]:
-        if v is not None and v < 0:
-            raise ValueError("account_balance cannot be negative")
-        return v
+    created_at: Optional[datetime] = None
 
 
-# ── Paginated Response ─────────────────────────────────────────────────────────
+# ── Auth & User Schemas ───────────────────────────────────────────────────────
 
-class PaginatedCustomersResponse(BaseModel):
-    """Wraps a list of customers with pagination metadata."""
-    data:  List[CustomerSchema]
-    total: int
-    page:  int
-    limit: int
+class UserBase(BaseModel):
+    username: str = Field(min_length=3, max_length=50)
+    email: EmailStr = Field(max_length=120)
 
 
-# ── Single Customer Response ───────────────────────────────────────────────────
-
-class SingleCustomerResponse(BaseModel):
-    """Wraps a single customer."""
-    data: CustomerSchema
+class UserCreate(UserBase):
+    """Request body for registration."""
+    password: str = Field(min_length=6)
 
 
-# ── Ingest Response ────────────────────────────────────────────────────────────
-
-class IngestResponse(BaseModel):
-    """Returned after a successful ingestion run."""
-    status:            str
-    records_processed: int
-
-
-# ── Health Response ────────────────────────────────────────────────────────────
-
-class HealthResponse(BaseModel):
-    status:  str
-    service: str
-
-
-# ── Error Response ─────────────────────────────────────────────────────────────
-
-class ErrorResponse(BaseModel):
-    detail: str
-
-
-# ── Auth Schemas ───────────────────────────────────────────────────────────────
-
-class UserCreate(BaseModel):
-    """Request body for POST /api/auth/register"""
-    username: str
-    email:    EmailStr
-    password: str
-
-    @field_validator("username")
-    @classmethod
-    def username_min_length(cls, v: str) -> str:
-        if len(v.strip()) < 3:
-            raise ValueError("username must be at least 3 characters")
-        return v.strip()
-
-    @field_validator("password")
-    @classmethod
-    def password_min_length(cls, v: str) -> str:
-        if len(v) < 6:
-            raise ValueError("password must be at least 6 characters")
-        return v
-
-
-class UserResponse(BaseModel):
-    """Returned after register — never exposes password_hash"""
+class UserResponse(UserBase):
+    """Standard public response — no sensitive data."""
     model_config = ConfigDict(from_attributes=True)
-
-    id:       int
-    username: str
-    email:    EmailStr
+    id: int
 
 
 class Token(BaseModel):
-    """Returned after successful login"""
+    """JWT Token structure."""
     access_token: str
-    token_type:   str = "bearer"
+    token_type: str = "bearer"
+
+
+# ── Response Wrappers ─────────────────────────────────────────────────────────
+
+class PaginatedCustomersResponse(BaseModel):
+    data: List[CustomerSchema]
+    total: int
+    page: int
+    limit: int
+
+
+class SingleCustomerResponse(BaseModel):
+    data: CustomerSchema
+
+
+class IngestResponse(BaseModel):
+    status: str
+    records_processed: int
+
+
+class HealthResponse(BaseModel):
+    status: str
+    service: str
+
+
+class ErrorResponse(BaseModel):
+    detail: str

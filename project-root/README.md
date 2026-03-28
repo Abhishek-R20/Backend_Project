@@ -1,7 +1,9 @@
 # Customer Data Pipeline
 
-A 3-service Docker data pipeline:  
+A 3-service Docker data pipeline:
 **Flask (mock data)** → **FastAPI (ingest + query)** → **PostgreSQL (storage)**
+
+JWT authentication protects all customer endpoints.
 
 ---
 
@@ -9,22 +11,30 @@ A 3-service Docker data pipeline:
 
 ```
 project-root/
+├── .env                        ← secrets (never commit this)
+├── .env.example                ← safe template to commit
+├── .gitignore
 ├── docker-compose.yml
-├── README.md
 ├── mock-server/
-│   ├── app.py                  # Flask REST API
-│   ├── data/customers.json     # 22 customer records
+│   ├── app.py
+│   ├── data/customers.json
 │   ├── Dockerfile
 │   └── requirements.txt
 └── pipeline-service/
-    ├── main.py                 # FastAPI endpoints
-    ├── database.py             # SQLAlchemy engine + session
-    ├── models/
-    │   └── customer.py         # Customer ORM model
-    ├── services/
-    │   └── ingestion.py        # Fetch + upsert logic
+    ├── main.py
+    ├── auth.py                 ← JWT logic (PyJWT + pwdlib/bcrypt)
+    ├── database.py
+    ├── schemas.py              ← Pydantic models
+    ├── wait-for-db.sh          ← waits for Postgres before starting
     ├── Dockerfile
-    └── requirements.txt
+    ├── requirements.txt
+    ├── models/
+    │   ├── customer.py
+    │   └── user.py
+    ├── routers/
+    │   └── auth.py             ← /register, /token, /me
+    └── services/
+        └── ingestion.py        ← bulk upsert via INSERT ON CONFLICT
 ```
 
 ---
@@ -39,71 +49,96 @@ project-root/
 ## How to Run
 
 ```bash
-# 1. Clone / enter the project folder
+# 1. Enter the project folder
 cd project-root
 
 # 2. Build and start all 3 services
 docker-compose up -d --build
 
-# 3. Wait ~10 seconds for services to be ready
+# 3. Check all services are running
+docker-compose ps
+
+# 4. Watch logs if something looks wrong
+docker-compose logs -f pipeline-service
 ```
 
 ---
 
-## API Endpoints
+## Step-by-Step API Usage
 
-### Flask Mock Server — port 5000
+### Step 1 — Register a user
+```bash
+curl -X POST http://localhost:8000/api/auth/register \
+  -H "Content-Type: application/json" \
+  -d '{"username": "myuser", "email": "me@email.com", "password": "secret123"}'
+```
 
-| Endpoint | Method | Description |
-|---|---|---|
-| `/api/health` | GET | Health check |
-| `/api/customers` | GET | Paginated list (`?page=1&limit=10`) |
-| `/api/customers/{id}` | GET | Single customer |
+### Step 2 — Login and get a token
+```bash
+curl -X POST http://localhost:8000/api/auth/token \
+  -d "username=myuser&password=secret123"
+
+# Response:
+# {"access_token": "eyJ...", "token_type": "bearer"}
+```
+
+### Step 3 — Ingest data (requires token)
+```bash
+curl -X POST http://localhost:8000/api/ingest \
+  -H "Authorization: Bearer eyJ..."
+```
+
+### Step 4 — Query customers (requires token)
+```bash
+# Paginated list
+curl "http://localhost:8000/api/customers?page=1&limit=5" \
+  -H "Authorization: Bearer eyJ..."
+
+# Single customer
+curl http://localhost:8000/api/customers/CUST001 \
+  -H "Authorization: Bearer eyJ..."
+```
+
+---
+
+## All Endpoints
+
+| Service | Endpoint | Method | Auth | Description |
+|---|---|---|---|---|
+| Flask | `/api/health` | GET | ❌ | Health check |
+| Flask | `/api/customers` | GET | ❌ | Paginated list |
+| Flask | `/api/customers/{id}` | GET | ❌ | Single customer |
+| FastAPI | `/api/health` | GET | ❌ | Health check |
+| FastAPI | `/api/auth/register` | POST | ❌ | Register user |
+| FastAPI | `/api/auth/token` | POST | ❌ | Login → JWT |
+| FastAPI | `/api/auth/me` | GET | 🔒 | Current user |
+| FastAPI | `/api/ingest` | POST | 🔒 | Ingest from Flask |
+| FastAPI | `/api/customers` | GET | 🔒 | Paginated from DB |
+| FastAPI | `/api/customers/{id}` | GET | 🔒 | Single from DB |
+
+**Swagger UI**: http://localhost:8000/docs
+
+---
+
+## Stopping
 
 ```bash
-# Health check
-curl http://localhost:5000/api/health
-
-# Get first 5 customers
-curl "http://localhost:5000/api/customers?page=1&limit=5"
-
-# Get specific customer
-curl http://localhost:5000/api/customers/CUST001
+docker-compose down        # stop containers, keep DB data
+docker-compose down -v     # stop + delete DB volume (fresh start)
 ```
 
 ---
 
-### FastAPI Pipeline — port 8000
-
-| Endpoint | Method | Description |
-|---|---|---|
-| `/api/health` | GET | Health check |
-| `/api/ingest` | POST | Fetch all from Flask → upsert to PostgreSQL |
-| `/api/customers` | GET | Paginated list from DB (`?page=1&limit=10`) |
-| `/api/customers/{id}` | GET | Single customer from DB |
+## Troubleshooting
 
 ```bash
-# Trigger data ingestion (run this first!)
-curl -X POST http://localhost:8000/api/ingest
+# Pipeline service keeps restarting?
+docker-compose logs pipeline-service
 
-# Get customers from database
-curl "http://localhost:8000/api/customers?page=1&limit=5"
+# Database not ready?
+docker-compose logs postgres
 
-# Get single customer
-curl http://localhost:8000/api/customers/CUST001
+# Rebuild from scratch
+docker-compose down -v
+docker-compose up -d --build
 ```
-
----
-
-## Stopping Services
-
-```bash
-docker-compose down          # stop containers
-docker-compose down -v       # stop + delete database volume
-```
-
----
-
-## FastAPI Interactive Docs
-
-Visit **http://localhost:8000/docs** in your browser for auto-generated Swagger UI.

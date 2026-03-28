@@ -31,13 +31,7 @@ async def register(
     user: UserCreate,
     db: Annotated[AsyncSession, Depends(database.get_db)],
 ):
-    """
-    Register a new user.
-    - Checks username uniqueness (case-insensitive) — same as your users.py
-    - Checks email uniqueness (case-insensitive)
-    - Hashes password with bcrypt before storing
-    """
-    # Check username uniqueness (case-insensitive) — matches your pattern
+    """Register a new user. Checks username + email uniqueness (case-insensitive)."""
     existing = await db.execute(
         select(User).where(func.lower(User.username) == user.username.lower())
     )
@@ -47,7 +41,6 @@ async def register(
             detail="Username already exists",
         )
 
-    # Check email uniqueness (case-insensitive) — matches your pattern
     existing_email = await db.execute(
         select(User).where(func.lower(User.email) == user.email.lower())
     )
@@ -59,13 +52,12 @@ async def register(
 
     new_user = User(
         username=user.username,
-        email=user.email.lower(),          # store email lowercase — matches your pattern
+        email=user.email.lower(),
         password_hash=hash_password(user.password),
     )
-    db.add(new_user)         # no await — just adds to session memory
-    await db.commit()        # await — actual DB write
-    await db.refresh(new_user)  # await — reload to get generated id
-
+    db.add(new_user)
+    await db.commit()
+    await db.refresh(new_user)
     return new_user
 
 
@@ -76,17 +68,13 @@ async def login(
     form_data: Annotated[OAuth2PasswordRequestForm, Depends()],
     db: Annotated[AsyncSession, Depends(database.get_db)],
 ):
-    """
-    Login with username + password → returns JWT Bearer token.
-    OAuth2PasswordRequestForm sends 'username' field — we treat it as username.
-    Uses same pattern as your login_for_access_token in users.py.
-    """
+    """Login → returns JWT Bearer token."""
     result = await db.execute(
         select(User).where(func.lower(User.username) == form_data.username.lower())
     )
     user = result.scalar_one_or_none()
 
-    # Don't reveal which field failed — security best practice (your comment)
+    # Don't reveal which field failed — security best practice
     if not user or not verify_password(form_data.password, user.password_hash):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -95,10 +83,9 @@ async def login(
         )
 
     access_token = create_access_token(
-        data={"sub": user.username},   # 'sub' = standard JWT subject claim
+        data={"sub": user.username},
         expires_delta=timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES),
     )
-
     return Token(access_token=access_token, token_type="bearer")
 
 
@@ -106,9 +93,5 @@ async def login(
 
 @router.get("/me", response_model=UserResponse)
 async def get_me(current_user: CurrentUser):
-    """
-    Returns currently authenticated user.
-    Exact same pattern as your: @router.get("/me") + CurrentUser dependency.
-    No DB call needed — user object already loaded by CurrentUser dependency.
-    """
+    """Returns currently authenticated user — no extra DB call needed."""
     return current_user

@@ -7,14 +7,12 @@ services:
     image: postgres:15
     ports:
       - "5432:5432"
-    environment:
-      POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: password
-      POSTGRES_DB: customer_db
+    env_file:
+      - .env                          # reads POSTGRES_USER, PASSWORD, DB from .env
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres}"]
       interval: 5s
       timeout: 5s
       retries: 10
@@ -27,6 +25,7 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+    restart: on-failure           # restart if it crashes on startup
 
   # ── FastAPI Pipeline Service ───────────────────────────────────────────────
   pipeline-service:
@@ -38,8 +37,12 @@ services:
         condition: service_healthy
       mock-server:
         condition: service_started
+    env_file:
+      - .env                          # loads DATABASE_URL, SECRET_KEY, etc.
     environment:
-      DATABASE_URL: postgresql://postgres:password@postgres:5432/customer_db
+      DB_HOST: postgres               # used by wait-for-db.sh
+      DB_PORT: 5432
+    restart: on-failure               # restart if startup fails
 
 volumes:
   postgres_data:
